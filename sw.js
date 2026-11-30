@@ -1,4 +1,4 @@
-const APP_VERSION = '0.9.2';
+const APP_VERSION = '0.9.3';
 const CACHE_NAME = `bookchickenclub-v${APP_VERSION.replace(/\./g, '-')}-shell`;
 const ASSETS = [
   './',
@@ -37,10 +37,7 @@ self.addEventListener('fetch', event => {
     const bust = new URL(url.href);
     bust.searchParams.set('v', APP_VERSION);
     event.respondWith(
-      fetch(bust.href, {
-        cache: 'no-store',
-        credentials: 'same-origin'
-      })
+      fetch(bust.href, {cache:'no-store', credentials:'same-origin'})
         .then(response => {
           if(response.ok){
             caches.open(CACHE_NAME).then(cache => cache.put(request, response.clone())).catch(()=>{});

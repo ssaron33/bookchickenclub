@@ -1,6 +1,6 @@
-// 북치킨클럽 v0.9.2 — 독서 기록 정렬·댓글
+// 북치킨클럽 v0.9.3 — 요청 중 표시·중복 제출 방지
 const API_URL = 'https://script.google.com/macros/s/AKfycbxONtBlo8vsHmi8xdoOt5lJGHjnLOf6o3zPuIB1sYB3Gb2tb2EGe69ET-UFSal03y3K6A/exec';
-const APP_VERSION = '0.9.2';
+const APP_VERSION = '0.9.3';
 
 const data = {
   books: [],
@@ -110,6 +110,95 @@ function escapeHtml(value){
   return String(value ?? '').replace(/[&<>"']/g, ch => ({
     '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
   }[ch]));
+}
+
+
+// -------------------- 요청 진행 상태 / 중복 제출 방지 --------------------
+const pendingOperationKeys = new Set();
+
+function makeButtonBusy(button, label){
+  if(!button) return () => {};
+  const originalHtml = button.innerHTML;
+  const originalDisabled = button.disabled;
+  button.disabled = true;
+  button.dataset.requestBusy = 'true';
+  button.setAttribute('aria-busy','true');
+  button.classList.add('is-busy');
+  button.innerHTML = `<span class="button-spinner" aria-hidden="true"></span><span>${escapeHtml(label || '처리 중...')}</span>`;
+  return () => {
+    if(!button.isConnected) return;
+    button.innerHTML = originalHtml;
+    button.disabled = originalDisabled;
+    delete button.dataset.requestBusy;
+    button.removeAttribute('aria-busy');
+    button.classList.remove('is-busy');
+  };
+}
+
+function submitWithLoading(event, action, label='처리 중...'){
+  const form = event.currentTarget;
+  event.preventDefault();
+  if(!form || form.dataset.requestPending === 'true') return false;
+
+  form.dataset.requestPending = 'true';
+  form.setAttribute('aria-busy','true');
+  form.classList.add('is-submitting');
+
+  const buttons = [...form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]')];
+  const states = buttons.map(button => ({
+    button,
+    html: button.innerHTML,
+    disabled: button.disabled
+  }));
+  const activeButton = buttons.find(button => !button.disabled) || buttons[0];
+
+  buttons.forEach(button => { button.disabled = true; });
+  if(activeButton){
+    activeButton.dataset.requestBusy = 'true';
+    activeButton.setAttribute('aria-busy','true');
+    activeButton.classList.add('is-busy');
+    activeButton.innerHTML = `<span class="button-spinner" aria-hidden="true"></span><span>${escapeHtml(label)}</span>`;
+  }
+
+  Promise.resolve()
+    .then(action)
+    .catch(error => {
+      console.error('[북치킨클럽] 폼 요청 처리 중 예기치 않은 오류', error);
+      const message = form.querySelector('.form-message');
+      if(message && !message.textContent.trim()) message.textContent = `요청을 처리하지 못했습니다: ${error?.message || error}`;
+    })
+    .finally(() => {
+      if(!form.isConnected) return;
+      states.forEach(({button,html,disabled}) => {
+        button.innerHTML = html;
+        button.disabled = disabled;
+        delete button.dataset.requestBusy;
+        button.removeAttribute('aria-busy');
+        button.classList.remove('is-busy');
+      });
+      delete form.dataset.requestPending;
+      form.removeAttribute('aria-busy');
+      form.classList.remove('is-submitting');
+    });
+  return false;
+}
+
+function bindLoadingSubmit(form, handler, label='저장 중...'){
+  if(!form) return;
+  form.addEventListener('submit', event => submitWithLoading(event, () => handler(event), label));
+}
+
+async function runButtonOperation(button, key, label, action){
+  const operationKey = String(key || 'button-operation');
+  if(pendingOperationKeys.has(operationKey) || button?.dataset.requestBusy === 'true') return;
+  pendingOperationKeys.add(operationKey);
+  const restore = makeButtonBusy(button, label);
+  try{
+    return await action();
+  }finally{
+    pendingOperationKeys.delete(operationKey);
+    restore();
+  }
 }
 
 async function fetchData(){
@@ -348,7 +437,7 @@ function bookDetail(id){
         <div class="action-row">
           ${user ? (participated
             ? `<button class="secondary" disabled>✓ 참여 중</button>`
-            : `<button class="primary" onclick="participateBook('${escapeHtml(b.book_id)}')">+ 참여하기</button>`) : ''}
+            : `<button class="primary" onclick="participateBook('${escapeHtml(b.book_id)}', this)">+ 참여하기</button>`) : ''}
           ${user ? `<button class="secondary" onclick="showEditBookForm('${escapeHtml(b.book_id)}')">✎ 책 정보 수정</button>` : ''}
           ${user ? `<button class="secondary" onclick="showAddMeetingForm('${escapeHtml(b.book_id)}')">＋ 회의록 등록</button>` : ''}
           <button class="secondary" onclick="downloadBook('${encodeURIComponent(b.id)}')">TXT 다운로드</button>
@@ -395,7 +484,7 @@ function showAddMeetingForm(bookId){
       <button class="primary-button" type="submit">회의록 저장</button>
       <p id="meetingMessage" class="form-message"></p>
     </form></div></section>`;
-  document.getElementById('meetingForm').addEventListener('submit',e=>saveMeeting(e,b));
+  bindLoadingSubmit(document.getElementById('meetingForm'), e=>saveMeeting(e,b), '회의록 저장 중...');
 }
 function hideAddMeetingForm(){const p=document.getElementById('bookMeetingPanel');if(p){p.hidden=true;p.innerHTML='';}}
 async function saveMeeting(e,b){
@@ -453,7 +542,7 @@ function showEditBookForm(bookId){
       </div>
     </section>`;
   document.getElementById('editBookCover').addEventListener('change', previewEditCover);
-  document.getElementById('bookEditForm').addEventListener('submit', e=>saveBookEdit(e,b));
+  bindLoadingSubmit(document.getElementById('bookEditForm'), e=>saveBookEdit(e,b), '책 정보 저장 중...');
 }
 
 function previewEditCover(e){
@@ -507,26 +596,27 @@ async function saveBookEdit(e,b){
   }
 }
 
-async function participateBook(bookId){
+async function participateBook(bookId, button){
   const user=getUser();
-  const msgId='bookActionMessage';
   const b=data.books.find(x=>String(x.book_id)===String(bookId));
   if(!user){navigate('#login');return;}
-  if(!b)return;
-  if(isUserParticipant(b, user))return;
-  try{
-    const response=await fetch(API_URL,{
-      method:'POST',
-      headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body:JSON.stringify({action:'addBookMember',book_id:bookId,member_id:user.id,role:'participant'})
-    });
-    const result=await response.json();
-    if(!result.ok)throw new Error(result.error||'참여 등록에 실패했습니다.');
-    await fetchData();
-    bookDetail(`book-${bookId}`);
-  }catch(error){
-    alert(`참여하지 못했습니다: ${error.message||error}`);
-  }
+  if(!b || isUserParticipant(b,user))return;
+
+  return runButtonOperation(button, `book-participate:${bookId}:${user.id}`, '참여 등록 중...', async()=>{
+    try{
+      const response=await fetch(API_URL,{
+        method:'POST',
+        headers:{'Content-Type':'text/plain;charset=utf-8'},
+        body:JSON.stringify({action:'addBookMember',book_id:bookId,member_id:user.id,role:'participant'})
+      });
+      const result=await response.json();
+      if(!result.ok)throw new Error(result.error||'참여 등록에 실패했습니다.');
+      await fetchData();
+      bookDetail(`book-${bookId}`);
+    }catch(error){
+      alert(`참여하지 못했습니다: ${error.message||error}`);
+    }
+  });
 }
 
 function isAdmin(user=getUser()){ return !!user && user.is_admin === true; }
@@ -566,7 +656,7 @@ async function memberAdminPage(){
     </form></div></section>
   <section class="section"><div class="section-head"><div><h2>현재 회원</h2><p id="memberAdminCount">불러오는 중...</p></div></div><div id="memberAdminList" class="list"><div class="empty">관리자 회원 목록을 불러오는 중...</div></div></section>`;
 
-  document.getElementById('memberAdminForm').addEventListener('submit',saveMemberAdmin);
+  bindLoadingSubmit(document.getElementById('memberAdminForm'), saveMemberAdmin, '회원 정보 저장 중...');
   await loadAdminMembers();
 }
 
@@ -679,7 +769,7 @@ function showAddBookForm(){
     </form></div>`;
   const file=document.getElementById('bookCover');
   file.addEventListener('change',previewCover);
-  document.getElementById('bookForm').addEventListener('submit',saveBook);
+  bindLoadingSubmit(document.getElementById('bookForm'), saveBook, '책 등록 중...');
 }
 function hideAddBookForm(){const p=document.getElementById('addBookPanel');if(p){p.hidden=true;p.innerHTML='';}}
 function previewCover(e){
@@ -727,7 +817,7 @@ function recordCard(r){
   const b=book(r.book), user=getUser(), mine=!!user && String(r.member_id)===String(user.id);
   const ownerActions=mine ? `<div class="record-owner-actions">
     <button type="button" onclick="event.stopPropagation();navigate('#record-edit/${encodeURIComponent(r.id)}');return false;">수정</button>
-    <button type="button" onclick="event.stopPropagation();deleteRecordPrompt('${String(r.id).replace(/'/g,"\\'")}');return false;">삭제</button>
+    <button type="button" onclick="event.stopPropagation();deleteRecordPrompt('${String(r.id).replace(/'/g,"\\'")}', this);return false;">삭제</button>
   </div>` : '';
   const pageMarkup=String(r.page??'').trim() ? `<span class="record-note-page">페이지 ${escapeHtml(r.page)}</span>` : '';
   const extractMarkup=String(r.extract??'').trim() ? `<blockquote class="record-quote-preview">${escapeHtml(r.extract)}</blockquote>` : '';
@@ -753,12 +843,12 @@ function recordDetail(id){
   <article class="record-full"><h3>${escapeHtml(r.author)}</h3><div class="date">작성 시각 ${escapeHtml(recordCreatedAtLabel(r))} · 기록일 ${escapeHtml(recordDateLabel(r.date))}</div>
   ${pageMarkup}${extractMarkup}
   <section class="record-section"><h4>내 생각</h4><div class="record-body">${escapeHtml(r.body||'')}</div></section></article>
-  <div class="action-row"><button class="primary" onclick="navigate('#book/${encodeURIComponent(r.book)}')">책 페이지로 이동</button>${mine?`<button class="secondary" onclick="navigate('#record-edit/${encodeURIComponent(r.id)}')">✎ 수정</button><button class="danger-button" type="button" onclick="deleteRecordPrompt('${String(r.id).replace(/'/g,"\\'")}');return false;">삭제</button>`:''}</div>
+  <div class="action-row"><button class="primary" onclick="navigate('#book/${encodeURIComponent(r.book)}')">책 페이지로 이동</button>${mine?`<button class="secondary" onclick="navigate('#record-edit/${encodeURIComponent(r.id)}')">✎ 수정</button><button class="danger-button" type="button" onclick="deleteRecordPrompt('${String(r.id).replace(/'/g,"\\'")}', this);return false;">삭제</button>`:''}</div>
   <section class="section board-comments-section record-comments-section"><div class="section-head"><div><h2>댓글</h2><p>${recordComments.length}개의 댓글</p></div></div>
     ${user?`<form id="recordCommentForm" class="board-comment-form"><label for="newRecordCommentBody">독서 기록에 댓글 남기기</label><textarea id="newRecordCommentBody" rows="3" maxlength="5000" required placeholder="이 기록에 대한 생각을 남겨보세요."></textarea><div class="board-comment-form-bottom"><p id="recordCommentMessage" class="form-message"></p><button class="primary" type="submit" ${sharedDbAvailable?'':'disabled'}>댓글 등록</button></div></form>`:`<div class="empty">댓글을 남기려면 로그인해주세요. <button class="secondary" onclick="navigate('#login')">로그인</button></div>`}
     <div class="board-comment-list">${recordComments.map(recordCommentCard).join('')||'<div class="empty">아직 댓글이 없습니다.</div>'}</div>
   </section>`;
-  if(user) document.getElementById('recordCommentForm').addEventListener('submit',e=>saveRecordComment(e,r.id));
+  if(user) bindLoadingSubmit(document.getElementById('recordCommentForm'), e=>saveRecordComment(e,r.id), '댓글 등록 중...');
 }
 
 function commentTimestamp(comment){
@@ -767,10 +857,10 @@ function commentTimestamp(comment){
 }
 
 function recordCommentCard(comment){
-  const actions=canManageComment(comment)?`<div class="board-comment-actions"><button type="button" onclick="toggleRecordCommentEdit('${escapeJs(comment.id)}')">수정</button><button type="button" class="text-danger" onclick="deleteRecordCommentPrompt('${escapeJs(comment.id)}')">삭제</button></div>`:'';
+  const actions=canManageComment(comment)?`<div class="board-comment-actions"><button type="button" onclick="toggleRecordCommentEdit('${escapeJs(comment.id)}')">수정</button><button type="button" class="text-danger" onclick="deleteRecordCommentPrompt('${escapeJs(comment.id)}', this)">삭제</button></div>`:'';
   return `<article class="board-comment" id="record-comment-${escapeHtml(comment.id)}"><div class="board-comment-meta"><strong>${escapeHtml(comment.author||'알 수 없는 회원')}</strong><time>${escapeHtml(formatDateTime(comment.created_at))}</time></div>
     <div id="recordCommentRead-${escapeHtml(comment.id)}"><p class="board-comment-body">${escapeHtml(comment.body)}</p>${actions}</div>
-    <form id="recordCommentEdit-${escapeHtml(comment.id)}" class="board-inline-edit" hidden onsubmit="saveRecordCommentEdit(event,'${escapeJs(comment.id)}')"><textarea id="recordCommentEditBody-${escapeHtml(comment.id)}" rows="3" maxlength="5000" required>${escapeHtml(comment.body)}</textarea><div><button class="primary" type="submit">저장</button><button class="secondary" type="button" onclick="toggleRecordCommentEdit('${escapeJs(comment.id)}')">취소</button></div></form>
+    <form id="recordCommentEdit-${escapeHtml(comment.id)}" class="board-inline-edit" hidden onsubmit="return submitWithLoading(event, () => saveRecordCommentEdit(event,'${escapeJs(comment.id)}'), '댓글 수정 중...')"><textarea id="recordCommentEditBody-${escapeHtml(comment.id)}" rows="3" maxlength="5000" required>${escapeHtml(comment.body)}</textarea><div><button class="primary" type="submit">저장</button><button class="secondary" type="button" onclick="toggleRecordCommentEdit('${escapeJs(comment.id)}')">취소</button></div></form>
   </article>`;
 }
 
@@ -815,18 +905,20 @@ async function saveRecordCommentEdit(e,id){
   }catch(error){alert(`댓글을 수정하지 못했습니다: ${error.message||error}`);}
 }
 
-async function deleteRecordCommentPrompt(id){
+async function deleteRecordCommentPrompt(id, button){
   const user=getUser(),comment=data.recordComments.find(c=>String(c.id)===String(id));
   if(!user||!comment)return;
   if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 댓글을 삭제할 수 있습니다.');return;}
   if(!confirm('이 댓글을 삭제할까요?'))return;
-  try{
-    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deleteRecordComment',record_comment_id:id,member_id:user.id})});
-    const result=await response.json();
-    if(!result.ok)throw new Error(result.error||'댓글 삭제에 실패했습니다.');
-    await fetchData();
-    recordDetail(comment.record_id);
-  }catch(error){alert(`댓글을 삭제하지 못했습니다: ${error.message||error}`);}
+  return runButtonOperation(button, `record-comment-delete:${id}`, '삭제 중...', async()=>{
+    try{
+      const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deleteRecordComment',record_comment_id:id,member_id:user.id})});
+      const result=await response.json();
+      if(!result.ok)throw new Error(result.error||'댓글 삭제에 실패했습니다.');
+      await fetchData();
+      recordDetail(comment.record_id);
+    }catch(error){alert(`댓글을 삭제하지 못했습니다: ${error.message||error}`);}
+  });
 }
 
 function recordEditPage(id){
@@ -845,7 +937,7 @@ function recordEditPage(id){
     <label>내 생각 <textarea id="editRecordContent" rows="10" required placeholder="이 구절을 읽고 어떤 생각이나 감정이 들었나요?">${escapeHtml(r.body||'')}</textarea></label>
     <button class="primary-button" type="submit">수정 내용 저장</button><p id="editRecordMessage" class="form-message"></p>
   </form></div>`;
-  document.getElementById('recordEditForm').addEventListener('submit',e=>saveRecordEdit(e,r));
+  bindLoadingSubmit(document.getElementById('recordEditForm'), e=>saveRecordEdit(e,r), '독서 기록 저장 중...');
 }
 
 async function saveRecordEdit(e,r){
@@ -869,7 +961,7 @@ async function saveRecordEdit(e,r){
   }catch(error){msg.textContent=`수정하지 못했습니다: ${error.message||error}`;}
 }
 
-async function deleteRecordPrompt(id){
+async function deleteRecordPrompt(id, button){
   const r=data.records.find(x=>String(x.id)===String(id)), user=getUser();
   if(!r){alert('삭제할 기록을 찾을 수 없습니다.');return;}
   if(!user){navigate('#login');return;}
@@ -879,19 +971,21 @@ async function deleteRecordPrompt(id){
   }
   if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 삭제할 수 있습니다.');return;}
   if(!confirm('이 독서 기록을 삭제할까요? 삭제하면 되돌릴 수 없습니다.'))return;
-  try{
-    const response=await fetch(API_URL,{
-      method:'POST',
-      headers:{'Content-Type':'text/plain;charset=utf-8'},
-      body:JSON.stringify({action:'deleteRecord',record_id:r.id,member_id:user.id})
-    });
-    const result=await response.json();
-    if(!result.ok)throw new Error(result.error||'삭제에 실패했습니다.');
-    await fetchData();
-    navigate('#records');
-  }catch(error){
-    alert(`삭제하지 못했습니다: ${error.message||error}`);
-  }
+  return runButtonOperation(button, `record-delete:${id}`, '삭제 중...', async()=>{
+    try{
+      const response=await fetch(API_URL,{
+        method:'POST',
+        headers:{'Content-Type':'text/plain;charset=utf-8'},
+        body:JSON.stringify({action:'deleteRecord',record_id:r.id,member_id:user.id})
+      });
+      const result=await response.json();
+      if(!result.ok)throw new Error(result.error||'삭제에 실패했습니다.');
+      await fetchData();
+      navigate('#records');
+    }catch(error){
+      alert(`삭제하지 못했습니다: ${error.message||error}`);
+    }
+  });
 }
 window.deleteRecordPrompt = deleteRecordPrompt;
 window.toggleRecordCommentEdit = toggleRecordCommentEdit;
@@ -915,7 +1009,7 @@ function writeRecordPage(){
       <p id="recordMessage" class="form-message"></p>
     </form>
   </div>`;
-  document.getElementById('recordForm').addEventListener('submit', saveRecord);
+  bindLoadingSubmit(document.getElementById('recordForm'), saveRecord, '독서 기록 저장 중...');
 }
 
 // -------------------- 게시판 v0.9.1 --------------------
@@ -1017,7 +1111,7 @@ function writePostPage(){
       ${isAdmin(user)?'<label class="board-check-label"><input id="postIsNotice" type="checkbox"> 공지사항으로 등록하고 게시판 상단에 고정</label>':'<p class="form-hint">공지사항 등록은 관리자만 할 수 있습니다.</p>'}
       <button class="primary-button" type="submit" ${sharedDbAvailable?'':'disabled'}>게시글 등록</button><p id="postMessage" class="form-message"></p>
     </form></div>`;
-  document.getElementById('postForm').addEventListener('submit',savePost);
+  bindLoadingSubmit(document.getElementById('postForm'), savePost, '게시글 등록 중...');
 }
 
 async function savePost(e){
@@ -1045,7 +1139,7 @@ function postDetail(id){
   if(!post){board();return;}
   const user=getUser();
   const comments=data.comments.filter(c=>String(c.post_id)===String(post.id)).sort((a,b)=>postTimestamp(a)-postTimestamp(b)||String(a.id).localeCompare(String(b.id)));
-  const actions=`<div class="action-row board-actions"><button class="secondary" type="button" onclick="copyPostLink('${escapeJs(post.id)}')">링크 복사</button>${canManagePost(post,user)?`<button class="secondary" type="button" onclick="navigate('#post-edit/${encodeURIComponent(post.id)}')">수정</button><button class="danger-button" type="button" onclick="deletePostPrompt('${escapeJs(post.id)}')">삭제</button>`:''}</div>`;
+  const actions=`<div class="action-row board-actions"><button class="secondary" type="button" onclick="copyPostLink('${escapeJs(post.id)}')">링크 복사</button>${canManagePost(post,user)?`<button class="secondary" type="button" onclick="navigate('#post-edit/${encodeURIComponent(post.id)}')">수정</button><button class="danger-button" type="button" onclick="deletePostPrompt('${escapeJs(post.id)}', this)">삭제</button>`:''}</div>`;
   app.innerHTML=`<button class="back" onclick="navigate('#board')">← 게시판으로 돌아가기</button>
     <article class="board-post-detail">
       <div class="board-tags">${post.is_notice?'<span class="board-notice-tag">📌 공지</span>':''}<span class="board-category-tag">${escapeHtml(post.category||'자유')}</span></div>
@@ -1057,14 +1151,14 @@ function postDetail(id){
       ${user?`<form id="commentForm" class="board-comment-form"><label for="newCommentBody">댓글 작성</label><textarea id="newCommentBody" rows="3" maxlength="5000" required placeholder="댓글을 남겨보세요."></textarea><div class="board-comment-form-bottom"><p id="commentMessage" class="form-message"></p><button class="primary" type="submit" ${sharedDbAvailable?'':'disabled'}>댓글 등록</button></div></form>`:'<div class="empty board-login-note">댓글을 작성하려면 <a href="#login">로그인</a>해주세요.</div>'}
       <div class="board-comment-list">${comments.map(commentCard).join('')||'<div class="empty">첫 댓글을 남겨보세요.</div>'}</div>
     </section>`;
-  if(user) document.getElementById('commentForm').addEventListener('submit',e=>saveComment(e,post.id));
+  if(user) bindLoadingSubmit(document.getElementById('commentForm'), e=>saveComment(e,post.id), '댓글 등록 중...');
 }
 
 function commentCard(comment){
-  const actions=canManageComment(comment)?`<div class="board-comment-actions"><button type="button" onclick="toggleCommentEdit('${escapeJs(comment.id)}')">수정</button><button type="button" class="text-danger" onclick="deleteCommentPrompt('${escapeJs(comment.id)}')">삭제</button></div>`:'';
+  const actions=canManageComment(comment)?`<div class="board-comment-actions"><button type="button" onclick="toggleCommentEdit('${escapeJs(comment.id)}')">수정</button><button type="button" class="text-danger" onclick="deleteCommentPrompt('${escapeJs(comment.id)}', this)">삭제</button></div>`:'';
   return `<article class="board-comment" id="comment-${escapeHtml(comment.id)}"><div class="board-comment-meta"><strong>${escapeHtml(comment.author||'알 수 없는 회원')}</strong><time>${escapeHtml(formatDateTime(comment.created_at))}</time></div>
     <div id="commentRead-${escapeHtml(comment.id)}"><p class="board-comment-body">${escapeHtml(comment.body)}</p>${actions}</div>
-    <form id="commentEdit-${escapeHtml(comment.id)}" class="board-inline-edit" hidden onsubmit="saveCommentEdit(event,'${escapeJs(comment.id)}')"><textarea id="commentEditBody-${escapeHtml(comment.id)}" rows="3" maxlength="5000" required>${escapeHtml(comment.body)}</textarea><div><button class="primary" type="submit">저장</button><button class="secondary" type="button" onclick="toggleCommentEdit('${escapeJs(comment.id)}')">취소</button></div></form>
+    <form id="commentEdit-${escapeHtml(comment.id)}" class="board-inline-edit" hidden onsubmit="return submitWithLoading(event, () => saveCommentEdit(event,'${escapeJs(comment.id)}'), '댓글 수정 중...')"><textarea id="commentEditBody-${escapeHtml(comment.id)}" rows="3" maxlength="5000" required>${escapeHtml(comment.body)}</textarea><div><button class="primary" type="submit">저장</button><button class="secondary" type="button" onclick="toggleCommentEdit('${escapeJs(comment.id)}')">취소</button></div></form>
   </article>`;
 }
 
@@ -1108,18 +1202,20 @@ async function saveCommentEdit(e,id){
   }catch(error){alert(`댓글을 수정하지 못했습니다: ${error.message||error}`);}
 }
 
-async function deleteCommentPrompt(id){
+async function deleteCommentPrompt(id, button){
   const user=getUser(),comment=data.comments.find(c=>String(c.id)===String(id));
   if(!user||!comment)return;
   if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 댓글을 삭제할 수 있습니다.');return;}
   if(!confirm('이 댓글을 삭제할까요?'))return;
-  try{
-    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deleteComment',comment_id:id,member_id:user.id})});
-    const result=await response.json();
-    if(!result.ok)throw new Error(result.error||'댓글 삭제에 실패했습니다.');
-    await fetchData();
-    postDetail(comment.post_id);
-  }catch(error){alert(`댓글을 삭제하지 못했습니다: ${error.message||error}`);}
+  return runButtonOperation(button, `board-comment-delete:${id}`, '삭제 중...', async()=>{
+    try{
+      const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deleteComment',comment_id:id,member_id:user.id})});
+      const result=await response.json();
+      if(!result.ok)throw new Error(result.error||'댓글 삭제에 실패했습니다.');
+      await fetchData();
+      postDetail(comment.post_id);
+    }catch(error){alert(`댓글을 삭제하지 못했습니다: ${error.message||error}`);}
+  });
 }
 
 async function copyPostLink(id){
@@ -1146,7 +1242,7 @@ function postEditPage(id){
       ${isAdmin(user)?`<label class="board-check-label"><input id="editPostIsNotice" type="checkbox" ${post.is_notice?'checked':''}> 공지사항으로 등록하고 게시판 상단에 고정</label>`:post.is_notice?'<p class="form-hint">공지사항을 수정하려면 관리자 권한이 필요합니다.</p>':''}
       <button class="primary-button" type="submit" ${sharedDbAvailable?'':'disabled'}>수정 내용 저장</button><p id="editPostMessage" class="form-message"></p>
     </form></div>`;
-  document.getElementById('postEditForm').addEventListener('submit',e=>savePostEdit(e,post));
+  bindLoadingSubmit(document.getElementById('postEditForm'), e=>savePostEdit(e,post), '게시글 저장 중...');
 }
 
 async function savePostEdit(e,post){
@@ -1171,19 +1267,21 @@ async function savePostEdit(e,post){
   }catch(error){msg.textContent=`게시글을 수정하지 못했습니다: ${error.message||error}`;}
 }
 
-async function deletePostPrompt(id){
+async function deletePostPrompt(id, button){
   const user=getUser(),post=data.posts.find(p=>String(p.id)===String(id));
   if(!user||!post)return;
   if(!canManagePost(post,user)||(post.is_notice&&!isAdmin(user))){alert('이 게시글을 삭제할 권한이 없습니다.');return;}
   if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 게시글을 삭제할 수 있습니다.');return;}
   if(!confirm('게시글과 포함된 댓글을 모두 삭제할까요? 삭제하면 되돌릴 수 없습니다.'))return;
-  try{
-    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deletePost',post_id:id,member_id:user.id})});
-    const result=await response.json();
-    if(!result.ok)throw new Error(result.error||'게시글 삭제에 실패했습니다.');
-    await fetchData();
-    navigate('#board');
-  }catch(error){alert(`게시글을 삭제하지 못했습니다: ${error.message||error}`);}
+  return runButtonOperation(button, `post-delete:${id}`, '삭제 중...', async()=>{
+    try{
+      const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deletePost',post_id:id,member_id:user.id})});
+      const result=await response.json();
+      if(!result.ok)throw new Error(result.error||'게시글 삭제에 실패했습니다.');
+      await fetchData();
+      navigate('#board');
+    }catch(error){alert(`게시글을 삭제하지 못했습니다: ${error.message||error}`);}
+  });
 }
 
 function escapeJs(value){
@@ -1197,7 +1295,7 @@ function loginPage(){
     <form id="loginForm" class="auth-form"><label>군번<input id="loginUsername" autocomplete="username" placeholder="군번 입력" required></label>
     <button class="primary-button" type="submit">로그인</button><p id="loginMessage" class="form-message"></p></form>
   </div></div>`;
-  document.getElementById('loginForm').addEventListener('submit', login);
+  bindLoadingSubmit(document.getElementById('loginForm'), login, '로그인 중...');
 }
 
 async function login(e){

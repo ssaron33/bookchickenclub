@@ -152,3 +152,35 @@ body:has(.route-page:not(#home):target) .static-routes .route-page:first-child {
 .record-card-comment-count{display:inline-block;margin-left:5px;color:var(--warm);font-size:12px;font-weight:650;font-variant-numeric:tabular-nums}
 .record-comments-section{max-width:850px}
 .record-comments-section .empty{margin-top:14px}
+
+
+/* v0.9.3: visible progress feedback and duplicate-submit prevention */
+.button-spinner{
+  display:inline-block;
+  width:15px;
+  height:15px;
+  flex:0 0 15px;
+  border:2px solid currentColor;
+  border-right-color:transparent;
+  border-radius:50%;
+  animation:bcc-button-spin .7s linear infinite;
+  vertical-align:-3px;
+}
+@keyframes bcc-button-spin{to{transform:rotate(360deg)}}
+button.is-busy,
+button[aria-busy="true"]{
+  cursor:wait !important;
+  opacity:.82;
+  pointer-events:none;
+}
+form.is-submitting{cursor:progress}
+.primary-button.is-busy,
+.primary.is-busy,
+.secondary.is-busy,
+.danger-button.is-busy{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:9px;
+}
+@media(prefers-reduced-motion:reduce){.button-spinner{animation:none;border-right-color:currentColor;opacity:.65}}
