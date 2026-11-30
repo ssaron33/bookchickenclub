@@ -1,6 +1,6 @@
-// 북치킨클럽 v0.9.3 — 요청 중 표시·중복 제출 방지
+// 북치킨클럽 v0.9.4 — KST 시간 저장 및 리뷰 공간
 const API_URL = 'https://script.google.com/macros/s/AKfycbxONtBlo8vsHmi8xdoOt5lJGHjnLOf6o3zPuIB1sYB3Gb2tb2EGe69ET-UFSal03y3K6A/exec';
-const APP_VERSION = '0.9.3';
+const APP_VERSION = '0.9.4';
 
 const data = {
   books: [],
@@ -9,7 +9,9 @@ const data = {
   meetings: [],
   posts: [],
   comments: [],
-  recordComments: []
+  recordComments: [],
+  reviews: [],
+  reviewComments: []
 };
 
 let sharedDbAvailable = false;
@@ -29,7 +31,9 @@ const fallbackData = {
   meetings: [],
   posts: [],
   comments: [],
-  recordComments: []
+  recordComments: [],
+  reviews: [],
+  reviewComments: []
 };
 
 const app = document.getElementById('app');
@@ -56,6 +60,8 @@ function copyData(source){
   data.posts = Array.isArray(source.posts) ? source.posts : [];
   data.comments = Array.isArray(source.comments) ? source.comments : [];
   data.recordComments = Array.isArray(source.recordComments) ? source.recordComments : [];
+  data.reviews = Array.isArray(source.reviews) ? source.reviews : [];
+  data.reviewComments = Array.isArray(source.reviewComments) ? source.reviewComments : [];
 }
 
 function book(id){
@@ -75,8 +81,31 @@ function normalizeDateInput(value){
   return '';
 }
 
+// Timestamps saved before v0.9.4 have a Z/UTC suffix. New timestamps are
+// timezone-less local KST strings, so parse them explicitly as Asia/Seoul.
+function timestampMillis(value){
+  if(value instanceof Date) return value.getTime();
+  const s=String(value??'').trim();
+  if(!s) return NaN;
+  if(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s)) return Date.parse(s);
+  const m=s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?)?$/);
+  if(m){
+    const year=Number(m[1]), month=Number(m[2]), day=Number(m[3]);
+    const hour=Number(m[4]||0), minute=Number(m[5]||0), second=Number(m[6]||0);
+    const millis=Number(String(m[7]||'').padEnd(3,'0')||0);
+    return Date.UTC(year,month-1,day,hour-9,minute,second,millis);
+  }
+  return Date.parse(s);
+}
+
+function todayKstInput(){
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const value={}; parts.forEach(p=>{if(p.type!=='literal')value[p.type]=p.value;});
+  return `${value.year}-${value.month}-${value.day}`;
+}
+
 function recordTimestamp(record){
-  const created = Date.parse(record?.created_at || '');
+  const created = timestampMillis(record?.created_at || '');
   if(Number.isFinite(created)) return created;
   const rawDate=String(record?.date||'').trim();
   // When Sheets serialized a date cell into an ISO timestamp, preserve that instant.
@@ -233,7 +262,9 @@ async function fetchData(){
           meetings: Array.isArray(result.meetings) ? result.meetings : [],
           posts: Array.isArray(result.posts) ? result.posts : [],
           comments: Array.isArray(result.comments) ? result.comments : [],
-          recordComments: Array.isArray(result.record_comments) ? result.record_comments : []
+          recordComments: Array.isArray(result.record_comments) ? result.record_comments : [],
+          reviews: Array.isArray(result.reviews) ? result.reviews : [],
+          reviewComments: Array.isArray(result.review_comments) ? result.review_comments : []
         });
         sharedDbAvailable = true;
         lastDataError = '';
@@ -245,7 +276,9 @@ async function fetchData(){
           meetings: data.meetings.length,
           posts: data.posts.length,
           comments: data.comments.length,
-          recordComments: data.recordComments.length
+          recordComments: data.recordComments.length,
+          reviews: data.reviews.length,
+          reviewComments: data.reviewComments.length
         });
         return true;
       }
@@ -264,7 +297,7 @@ async function fetchData(){
   // file://에서 오프라인 프로토타입을 직접 열 때만 샘플 데이터를 사용한다.
   // GitHub Pages에서는 샘플 데이터를 실제 데이터처럼 보여주지 않는다.
   if(location.protocol === 'file:') copyData(fallbackData);
-  else copyData({books:[], members:[], records:[], meetings:[], posts:[], comments:[], recordComments:[]});
+  else copyData({books:[], members:[], records:[], meetings:[], posts:[], comments:[], recordComments:[], reviews:[], reviewComments:[]});
   return false;
 }
 
@@ -299,6 +332,10 @@ function render(){
   else if(r === 'records') records();
   else if(r === 'write-record') writeRecordPage();
   else if(r === 'board') board();
+  else if(r === 'reviews') reviewsPage();
+  else if(r === 'write-review') writeReviewPage();
+  else if(r.startsWith('review-edit/')) reviewEditPage(decodeURIComponent(r.split('/')[1]));
+  else if(r.startsWith('review/')) reviewDetail(decodeURIComponent(r.split('/')[1]));
   else if(r === 'write-post') writePostPage();
   else if(r.startsWith('post-edit/')) postEditPage(decodeURIComponent(r.split('/')[1]));
   else if(r.startsWith('post/')) postDetail(decodeURIComponent(r.split('/')[1]));
@@ -852,7 +889,7 @@ function recordDetail(id){
 }
 
 function commentTimestamp(comment){
-  const value=Date.parse(comment?.created_at||'');
+  const value=timestampMillis(comment?.created_at||'');
   return Number.isFinite(value)?value:0;
 }
 
@@ -1018,7 +1055,7 @@ let boardSearch = '';
 let boardCategory = '전체';
 
 function postTimestamp(post){
-  const value = Date.parse(post?.created_at || '');
+  const value = timestampMillis(post?.created_at || '');
   return Number.isFinite(value) ? value : 0;
 }
 
@@ -1032,12 +1069,12 @@ function sortedPosts(posts=data.posts){
 
 function formatDateTime(value){
   if(!value) return '시간 정보 없음';
-  const date = value instanceof Date ? value : new Date(value);
-  if(Number.isNaN(date.getTime())) return String(value);
+  const millis=timestampMillis(value);
+  if(!Number.isFinite(millis)) return String(value);
   const parts = new Intl.DateTimeFormat('ko-KR', {
     timeZone:'Asia/Seoul', year:'numeric', month:'2-digit', day:'2-digit',
     hour:'2-digit', minute:'2-digit', hourCycle:'h23'
-  }).formatToParts(date).reduce((acc,part)=>{ if(part.type!=='literal') acc[part.type]=part.value; return acc; },{});
+  }).formatToParts(new Date(millis)).reduce((acc,part)=>{ if(part.type!=='literal') acc[part.type]=part.value; return acc; },{});
   return `${parts.year}.${parts.month}.${parts.day}. ${parts.hour}:${parts.minute}`;
 }
 
@@ -1284,6 +1321,233 @@ async function deletePostPrompt(id, button){
   });
 }
 
+// -------------------- 리뷰 공간 v0.9.4 --------------------
+let reviewSearch = '';
+
+function reviewTimestamp(review){
+  const value=timestampMillis(review?.created_at||'');
+  return Number.isFinite(value)?value:0;
+}
+
+function sortedReviews(reviews=data.reviews){
+  return [...reviews].sort((a,b)=>reviewTimestamp(b)-reviewTimestamp(a)||String(b.id||'').localeCompare(String(a.id||''),undefined,{numeric:true}));
+}
+
+function canManageReview(review,user=getUser()){
+  return !!user && (isAdmin(user)||String(review.member_id)===String(user.id));
+}
+
+function canManageReviewComment(comment,user=getUser()){
+  return !!user && (isAdmin(user)||String(comment.member_id)===String(user.id));
+}
+
+function reviewCard(review){
+  const count=data.reviewComments.filter(c=>String(c.review_id)===String(review.id)).length;
+  const author=review.author||'알 수 없는 회원';
+  const bookTitle=review.book_title||book(review.book)?.title||'알 수 없는 책';
+  return `<article class="board-post-row review-post-row" role="link" tabindex="0" aria-label="${escapeHtml(review.title)} - ${escapeHtml(bookTitle)}, 댓글 ${count}개, 작성자 ${escapeHtml(author)}" onclick="navigate('#review/${encodeURIComponent(review.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();navigate('#review/${encodeURIComponent(review.id)}')}">
+    <div class="board-row-main review-row-main">
+      <div class="board-row-title-line"><h2 class="review-row-title">${escapeHtml(review.title||'제목 없는 리뷰')}</h2><span class="board-comment-count">(${count})</span></div>
+      <span class="review-list-book">${escapeHtml(bookTitle)}</span>
+    </div>
+    <div class="board-row-meta"><span class="board-row-author">${escapeHtml(author)}</span><time class="board-datetime">${escapeHtml(formatDateTime(review.created_at))}</time></div>
+  </article>`;
+}
+
+function reviewsPage(){
+  reviewSearch='';
+  app.innerHTML=`<div class="page-title"><div class="eyebrow">BOOK REVIEWS</div><div class="page-title-row"><div><h1>리뷰</h1><p>책을 읽고 느낀 점과 감상을 나누는 공간입니다.</p></div><button class="primary add-book-button" type="button" onclick="navigate('#write-review')">리뷰 작성</button></div></div>
+    <section class="board-controls review-controls" aria-label="리뷰 검색"><label class="board-search-label">리뷰 검색<input id="reviewSearch" type="search" placeholder="제목, 책, 내용, 작성자 검색" autocomplete="off" oninput="filterReviews()"></label></section>
+    <div class="board-list-heading"><span id="reviewCount">리뷰 ${data.reviews.length}개</span><span>최신 작성순 · 한국 시간(KST)</span></div>
+    <div class="board-table-head" aria-hidden="true"><span>리뷰 제목 / 책</span><span>작성자 / 작성일</span></div>
+    <section id="reviewList" class="board-post-list">${sortedReviews().map(reviewCard).join('')||'<div class="empty">아직 등록된 리뷰가 없습니다.</div>'}</section>`;
+}
+
+function filterReviews(){
+  const input=document.getElementById('reviewSearch');
+  const list=document.getElementById('reviewList');
+  const count=document.getElementById('reviewCount');
+  if(!list)return;
+  reviewSearch=String(input?.value||'').trim().toLocaleLowerCase('ko-KR');
+  const filtered=sortedReviews().filter(review=>{
+    const b=book(review.book);
+    const haystack=[review.title,review.body,review.author,b?.title,b?.author].join(' ').toLocaleLowerCase('ko-KR');
+    return !reviewSearch||haystack.includes(reviewSearch);
+  });
+  if(count)count.textContent=`리뷰 ${filtered.length}개`;
+  list.innerHTML=filtered.map(reviewCard).join('')||'<div class="empty">검색 결과가 없습니다.</div>';
+}
+
+function writeReviewPage(){
+  const user=getUser();
+  if(!user){navigate('#login');return;}
+  if(!data.books.length){app.innerHTML=`<button class="back" onclick="navigate('#reviews')">← 리뷰 목록</button><div class="empty">리뷰를 작성하려면 먼저 책을 등록해주세요. <button class="secondary" onclick="navigate('#books')">책 목록</button></div>`;return;}
+  app.innerHTML=`<button class="back" onclick="navigate('#reviews')">← 리뷰 목록으로 돌아가기</button>
+    <div class="page-title"><div class="eyebrow">WRITE A REVIEW</div><h1>리뷰 작성</h1><p>책을 읽고 난 뒤의 감상과 생각을 남겨보세요.</p></div>
+    <div class="auth-card wide"><form id="reviewForm" class="auth-form">
+      <label>책<select class="review-book-select" id="reviewBook" required>${data.books.map(b=>`<option value="${escapeHtml(b.book_id)}">${escapeHtml(b.title)} — ${escapeHtml(b.author)}</option>`).join('')}</select></label>
+      <label>작성자<input disabled value="${escapeHtml(user.name)}"></label>
+      <label>제목<input id="reviewTitle" maxlength="180" required placeholder="예: 오래 기억하고 싶은 이야기"></label>
+      <label>리뷰<textarea id="reviewBody" rows="12" maxlength="20000" required placeholder="책을 읽고 느낀 점이나 감상을 자유롭게 적어주세요."></textarea></label>
+      <button class="primary-button" type="submit" ${sharedDbAvailable?'':'disabled'}>리뷰 등록</button><p id="reviewMessage" class="form-message"></p>
+    </form></div>`;
+  bindLoadingSubmit(document.getElementById('reviewForm'),saveReview,'리뷰 등록 중...');
+}
+
+async function saveReview(e){
+  e.preventDefault();
+  const user=getUser(),msg=document.getElementById('reviewMessage');
+  if(!user){navigate('#login');return;}
+  if(!sharedDbAvailable){msg.textContent='공유 DB에 연결된 상태에서만 리뷰를 등록할 수 있습니다.';return;}
+  const bookId=document.getElementById('reviewBook').value;
+  const title=document.getElementById('reviewTitle').value.trim();
+  const body=document.getElementById('reviewBody').value.trim();
+  if(!bookId||!title||!body){msg.textContent='책, 제목, 리뷰 내용을 모두 입력해주세요.';return;}
+  msg.textContent='리뷰를 등록하는 중...';
+  try{
+    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'addReview',book_id:bookId,member_id:user.id,title,body})});
+    const result=await response.json();
+    if(!result.ok)throw new Error(result.error||'리뷰 등록에 실패했습니다.');
+    await fetchData();
+    navigate(`#review/${encodeURIComponent(result.review_id||result.review?.id||result.review?.review_id)}`);
+  }catch(error){msg.textContent=`리뷰를 등록하지 못했습니다: ${error.message||error}`;}
+}
+
+function reviewDetail(id){
+  const review=data.reviews.find(x=>String(x.id)===String(id));
+  if(!review){reviewsPage();return;}
+  const user=getUser(),b=book(review.book),comments=data.reviewComments.filter(c=>String(c.review_id)===String(review.id)).sort((a,b)=>timestampMillis(a.created_at)-timestampMillis(b.created_at)||String(a.id).localeCompare(String(b.id),undefined,{numeric:true}));
+  const actions=canManageReview(review,user)?`<div class="action-row board-actions"><button class="secondary" type="button" onclick="navigate('#review-edit/${encodeURIComponent(review.id)}')">수정</button><button class="danger-button" type="button" onclick="deleteReviewPrompt('${escapeJs(review.id)}',this)">삭제</button></div>`:'';
+  app.innerHTML=`<button class="back" onclick="navigate('#reviews')">← 리뷰 목록으로 돌아가기</button>
+    <article class="board-post-detail review-detail">
+      <a class="review-detail-book" href="#book/${encodeURIComponent(review.book)}">📖 ${escapeHtml(b?.title||review.book_title||'알 수 없는 책')} · ${escapeHtml(b?.author||review.book_author||'')}</a>
+      <h1>${escapeHtml(review.title||'제목 없는 리뷰')}</h1>
+      <div class="review-detail-meta"><strong>${escapeHtml(review.author||'알 수 없는 회원')}</strong><time>${escapeHtml(formatDateTime(review.created_at))}</time>${review.updated_at&&review.updated_at!==review.created_at?`<span>수정 ${escapeHtml(formatDateTime(review.updated_at))}</span>`:''}</div>
+      <div class="review-content">${escapeHtml(review.body||'')}</div>${actions}
+    </article>
+    <section class="section board-comments-section"><div class="section-head"><div><h2>댓글</h2><p>${comments.length}개의 댓글</p></div></div>
+      ${user?`<form id="reviewCommentForm" class="board-comment-form"><label for="newReviewCommentBody">리뷰에 댓글 남기기</label><textarea id="newReviewCommentBody" rows="3" maxlength="5000" required placeholder="이 리뷰에 대한 생각을 남겨보세요."></textarea><div class="board-comment-form-bottom"><p id="reviewCommentMessage" class="form-message"></p><button class="primary" type="submit" ${sharedDbAvailable?'':'disabled'}>댓글 등록</button></div></form>`:`<div class="empty board-login-note">댓글을 작성하려면 <a href="#login">로그인</a>해주세요.</div>`}
+      <div class="board-comment-list">${comments.map(reviewCommentCard).join('')||'<div class="empty">아직 댓글이 없습니다.</div>'}</div>
+    </section>`;
+  if(user)bindLoadingSubmit(document.getElementById('reviewCommentForm'),e=>saveReviewComment(e,review.id),'댓글 등록 중...');
+}
+
+function reviewCommentCard(comment){
+  const actions=canManageReviewComment(comment)?`<div class="board-comment-actions"><button type="button" onclick="toggleReviewCommentEdit('${escapeJs(comment.id)}')">수정</button><button type="button" class="text-danger" onclick="deleteReviewCommentPrompt('${escapeJs(comment.id)}',this)">삭제</button></div>`:'';
+  return `<article class="board-comment" id="review-comment-${escapeHtml(comment.id)}"><div class="board-comment-meta"><strong>${escapeHtml(comment.author||'알 수 없는 회원')}</strong><time>${escapeHtml(formatDateTime(comment.created_at))}</time></div>
+    <div id="reviewCommentRead-${escapeHtml(comment.id)}"><p class="board-comment-body">${escapeHtml(comment.body)}</p>${actions}</div>
+    <form id="reviewCommentEdit-${escapeHtml(comment.id)}" class="board-inline-edit" hidden onsubmit="return submitWithLoading(event,()=>saveReviewCommentEdit(event,'${escapeJs(comment.id)}'),'댓글 수정 중...')"><textarea id="reviewCommentEditBody-${escapeHtml(comment.id)}" rows="3" maxlength="5000" required>${escapeHtml(comment.body)}</textarea><div><button class="primary" type="submit">저장</button><button class="secondary" type="button" onclick="toggleReviewCommentEdit('${escapeJs(comment.id)}')">취소</button></div></form>
+  </article>`;
+}
+
+async function saveReviewComment(e,reviewId){
+  e.preventDefault();
+  const user=getUser(),field=document.getElementById('newReviewCommentBody'),msg=document.getElementById('reviewCommentMessage');
+  if(!user){navigate('#login');return;}
+  if(!sharedDbAvailable){msg.textContent='공유 DB에 연결된 상태에서만 댓글을 작성할 수 있습니다.';return;}
+  const body=field.value.trim();
+  if(!body){msg.textContent='댓글 내용을 입력해주세요.';return;}
+  msg.textContent='댓글을 등록하는 중...';
+  try{
+    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'addReviewComment',review_id:reviewId,member_id:user.id,body})});
+    const result=await response.json();
+    if(!result.ok)throw new Error(result.error||'댓글 등록에 실패했습니다.');
+    await fetchData();
+    reviewDetail(reviewId);
+  }catch(error){msg.textContent=`댓글을 등록하지 못했습니다: ${error.message||error}`;}
+}
+
+function toggleReviewCommentEdit(id){
+  const read=document.getElementById(`reviewCommentRead-${id}`),edit=document.getElementById(`reviewCommentEdit-${id}`);
+  if(!read||!edit)return;
+  edit.hidden=!edit.hidden;read.hidden=!read.hidden;
+  if(!edit.hidden)document.getElementById(`reviewCommentEditBody-${id}`)?.focus();
+}
+
+async function saveReviewCommentEdit(e,id){
+  e.preventDefault();
+  const user=getUser(),comment=data.reviewComments.find(c=>String(c.id)===String(id)),field=document.getElementById(`reviewCommentEditBody-${id}`);
+  if(!user||!comment)return;
+  if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 댓글을 수정할 수 있습니다.');return;}
+  const body=field.value.trim();
+  if(!body){alert('댓글 내용을 입력해주세요.');return;}
+  try{
+    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'updateReviewComment',review_comment_id:id,member_id:user.id,body})});
+    const result=await response.json();
+    if(!result.ok)throw new Error(result.error||'댓글 수정에 실패했습니다.');
+    await fetchData();reviewDetail(comment.review_id);
+  }catch(error){alert(`댓글을 수정하지 못했습니다: ${error.message||error}`);}
+}
+
+async function deleteReviewCommentPrompt(id,button){
+  const user=getUser(),comment=data.reviewComments.find(c=>String(c.id)===String(id));
+  if(!user||!comment)return;
+  if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 댓글을 삭제할 수 있습니다.');return;}
+  if(!confirm('이 댓글을 삭제할까요?'))return;
+  return runButtonOperation(button,`review-comment-delete:${id}`,'삭제 중...',async()=>{
+    try{
+      const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deleteReviewComment',review_comment_id:id,member_id:user.id})});
+      const result=await response.json();if(!result.ok)throw new Error(result.error||'댓글 삭제에 실패했습니다.');
+      await fetchData();reviewDetail(comment.review_id);
+    }catch(error){alert(`댓글을 삭제하지 못했습니다: ${error.message||error}`);}
+  });
+}
+
+function reviewEditPage(id){
+  const user=getUser(),review=data.reviews.find(r=>String(r.id)===String(id));
+  if(!user){navigate('#login');return;}
+  if(!review||!canManageReview(review,user)){alert('이 리뷰를 수정할 권한이 없습니다.');navigate('#reviews');return;}
+  const selectedBook=review.book_id||review.book?.replace(/^book-/,'')||'';
+  app.innerHTML=`<button class="back" onclick="navigate('#review/${encodeURIComponent(review.id)}')">← 리뷰로 돌아가기</button>
+    <div class="page-title"><div class="eyebrow">EDIT REVIEW</div><h1>리뷰 수정</h1><p>${escapeHtml(review.author||'')}</p></div>
+    <div class="auth-card wide"><form id="reviewEditForm" class="auth-form">
+      <label>책<select class="review-book-select" id="editReviewBook" required>${data.books.map(b=>`<option value="${escapeHtml(b.book_id)}" ${String(b.book_id)===String(selectedBook)?'selected':''}>${escapeHtml(b.title)} — ${escapeHtml(b.author)}</option>`).join('')}</select></label>
+      <label>제목<input id="editReviewTitle" maxlength="180" required value="${escapeHtml(review.title)}"></label>
+      <label>리뷰<textarea id="editReviewBody" rows="12" maxlength="20000" required>${escapeHtml(review.body)}</textarea></label>
+      <button class="primary-button" type="submit" ${sharedDbAvailable?'':'disabled'}>수정 내용 저장</button><p id="reviewEditMessage" class="form-message"></p>
+    </form></div>`;
+  bindLoadingSubmit(document.getElementById('reviewEditForm'),e=>saveReviewEdit(e,review),'리뷰 수정 중...');
+}
+
+async function saveReviewEdit(e,review){
+  e.preventDefault();
+  const user=getUser(),msg=document.getElementById('reviewEditMessage');
+  if(!user){navigate('#login');return;}
+  if(!sharedDbAvailable){msg.textContent='공유 DB에 연결된 상태에서만 리뷰를 수정할 수 있습니다.';return;}
+  const bookId=document.getElementById('editReviewBook').value;
+  const title=document.getElementById('editReviewTitle').value.trim();
+  const body=document.getElementById('editReviewBody').value.trim();
+  if(!bookId||!title||!body){msg.textContent='책, 제목, 리뷰 내용을 모두 입력해주세요.';return;}
+  msg.textContent='리뷰를 수정하는 중...';
+  try{
+    const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'updateReview',review_id:review.id,book_id:bookId,member_id:user.id,title,body})});
+    const result=await response.json();if(!result.ok)throw new Error(result.error||'리뷰 수정에 실패했습니다.');
+    await fetchData();navigate(`#review/${encodeURIComponent(review.id)}`);
+  }catch(error){msg.textContent=`리뷰를 수정하지 못했습니다: ${error.message||error}`;}
+}
+
+async function deleteReviewPrompt(id,button){
+  const user=getUser(),review=data.reviews.find(r=>String(r.id)===String(id));
+  if(!user||!review)return;
+  if(!canManageReview(review,user)){alert('이 리뷰를 삭제할 권한이 없습니다.');return;}
+  if(!sharedDbAvailable){alert('공유 DB에 연결된 상태에서만 리뷰를 삭제할 수 있습니다.');return;}
+  if(!confirm('리뷰와 포함된 댓글을 모두 삭제할까요? 삭제하면 되돌릴 수 없습니다.'))return;
+  return runButtonOperation(button,`review-delete:${id}`,'삭제 중...',async()=>{
+    try{
+      const response=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action:'deleteReview',review_id:id,member_id:user.id})});
+      const result=await response.json();if(!result.ok)throw new Error(result.error||'리뷰 삭제에 실패했습니다.');
+      await fetchData();navigate('#reviews');
+    }catch(error){alert(`리뷰를 삭제하지 못했습니다: ${error.message||error}`);}
+  });
+}
+
+window.filterReviews=filterReviews;
+window.deleteReviewPrompt=deleteReviewPrompt;
+window.toggleReviewCommentEdit=toggleReviewCommentEdit;
+window.saveReviewCommentEdit=saveReviewCommentEdit;
+window.deleteReviewCommentPrompt=deleteReviewCommentPrompt;
+
+
 function escapeJs(value){
   return String(value??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/</g,'\\x3c').replace(/>/g,'\\x3e');
 }
@@ -1353,7 +1617,7 @@ async function saveRecord(e){
         action:'addRecord',
         book_id:bookId,
         member_id:user.id,
-        record_date:new Date().toISOString().slice(0,10),
+        record_date:todayKstInput(),
         title:title || `${book(bookId)?.title || '책'} — 독서 기록`,
         page,
         extract,

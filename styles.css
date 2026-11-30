@@ -154,7 +154,7 @@ body:has(.route-page:not(#home):target) .static-routes .route-page:first-child {
 .record-comments-section .empty{margin-top:14px}
 
 
-/* v0.9.3: visible progress feedback and duplicate-submit prevention */
+/* Visible progress feedback and duplicate-submit prevention */
 .button-spinner{
   display:inline-block;
   width:15px;
@@ -184,3 +184,22 @@ form.is-submitting{cursor:progress}
   gap:9px;
 }
 @media(prefers-reduced-motion:reduce){.button-spinner{animation:none;border-right-color:currentColor;opacity:.65}}
+
+
+/* v0.9.4: book review board */
+.review-book-label{display:inline-flex;align-items:center;max-width:100%;padding:2px 7px;border-radius:5px;background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.review-detail-book{display:inline-flex;align-items:center;gap:6px;margin:8px 0 0;color:var(--accent);font-size:13px;font-weight:750;text-decoration:none}
+.review-detail-book:hover{text-decoration:underline}
+.review-content{padding-top:21px;min-height:120px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.9;font-size:15px}
+.review-detail-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px 13px;padding-bottom:16px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+.review-detail-meta strong{color:var(--text);font-size:13px}
+.review-book-select{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fffdf9;color:var(--text);font:inherit;font-size:14px}
+.review-list-book{display:block;margin-top:3px;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.review-row-title{display:block;min-width:0;overflow-wrap:anywhere}
+.review-row-main{display:grid;min-width:0;gap:2px}
+@media(max-width:600px){.review-detail-meta{gap:6px 9px}.review-content{font-size:14px}}
+
+/* Extra navigation item for v0.9.4 */
+@media(min-width:801px){.desktop-nav{max-width:680px}}
+
+.review-controls{grid-template-columns:minmax(0,1fr)}
