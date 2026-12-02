@@ -1,6 +1,6 @@
-// 북치킨클럽 v0.9.4 — KST 시간 저장 및 리뷰 공간
+// 북치킨클럽 v0.9.5 — 독서 기록 페이지네이션 및 검색
 const API_URL = 'https://script.google.com/macros/s/AKfycbxONtBlo8vsHmi8xdoOt5lJGHjnLOf6o3zPuIB1sYB3Gb2tb2EGe69ET-UFSal03y3K6A/exec';
-const APP_VERSION = '0.9.4';
+const APP_VERSION = '0.9.5';
 
 const data = {
   books: [],
@@ -17,6 +17,10 @@ const data = {
 let sharedDbAvailable = false;
 let lastDataError = '';
 let dataLoading = true;
+
+// 전체 독서 기록 목록: 페이지당 10개, 검색은 현재 로드된 전체 기록을 대상으로 수행
+const RECORDS_PER_PAGE = 10;
+const recordListState = { page: 1, field: 'author', query: '' };
 
 const fallbackData = {
   books: [
@@ -840,14 +844,103 @@ async function saveBook(e){
   }catch(error){msg.textContent=`등록하지 못했습니다: ${error.message||error}`;}
 }
 
+function normalizeRecordSearchText(value){
+  return String(value ?? '').normalize('NFKC').toLocaleLowerCase('ko-KR').trim();
+}
+
+function filterRecordsForList(records){
+  const query=normalizeRecordSearchText(recordListState.query);
+  if(!query) return records;
+  return records.filter(record=>{
+    if(recordListState.field==='author'){
+      return normalizeRecordSearchText(record.author).includes(query);
+    }
+    if(recordListState.field==='book'){
+      const title=book(record.book)?.title || '';
+      return normalizeRecordSearchText(title).includes(query);
+    }
+    // 제목·내용·인용문 검색
+    return [record.title,record.body,record.extract]
+      .some(value=>normalizeRecordSearchText(value).includes(query));
+  });
+}
+
+function recordPaginationMarkup(currentPage,totalPages){
+  if(totalPages<=1) return '';
+  let pages=[];
+  if(totalPages<=7){
+    pages=Array.from({length:totalPages},(_,i)=>i+1);
+  }else{
+    pages=[1];
+    const start=Math.max(2,currentPage-1);
+    const end=Math.min(totalPages-1,currentPage+1);
+    if(start>2) pages.push('…');
+    for(let page=start;page<=end;page++) pages.push(page);
+    if(end<totalPages-1) pages.push('…');
+    pages.push(totalPages);
+  }
+  return `<nav class="record-pagination" aria-label="독서 기록 페이지 이동">
+    <button type="button" class="secondary record-page-arrow" ${currentPage===1?'disabled':''} onclick="setRecordListPage(${currentPage-1})" aria-label="이전 페이지">이전</button>
+    <div class="record-page-numbers">${pages.map(page=>page==='…'?'<span class="record-page-ellipsis" aria-hidden="true">…</span>':`<button type="button" class="record-page-number ${page===currentPage?'is-current':''}" ${page===currentPage?'aria-current="page"':''} onclick="setRecordListPage(${page})">${page}</button>`).join('')}</div>
+    <button type="button" class="secondary record-page-arrow" ${currentPage===totalPages?'disabled':''} onclick="setRecordListPage(${currentPage+1})" aria-label="다음 페이지">다음</button>
+  </nav><p class="record-page-status">${currentPage} / ${totalPages} 페이지</p>`;
+}
+
+function setRecordListPage(page){
+  const filtered=filterRecordsForList(sortedRecords());
+  const totalPages=Math.max(1,Math.ceil(filtered.length/RECORDS_PER_PAGE));
+  recordListState.page=Math.min(Math.max(1,Number(page)||1),totalPages);
+  records();
+  const list=document.getElementById('recordListResults');
+  if(list) list.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function applyRecordSearch(event){
+  if(event) event.preventDefault();
+  const field=document.getElementById('recordSearchField');
+  const input=document.getElementById('recordSearchQuery');
+  recordListState.field=field?.value || 'author';
+  recordListState.query=input?.value || '';
+  recordListState.page=1;
+  records();
+  return false;
+}
+
+function resetRecordSearch(){
+  recordListState.field='author';
+  recordListState.query='';
+  recordListState.page=1;
+  records();
+}
+
 function records(){
-  const rs=sortedRecords();
+  const all=sortedRecords();
+  const rs=filterRecordsForList(all);
+  const totalPages=Math.max(1,Math.ceil(rs.length/RECORDS_PER_PAGE));
+  recordListState.page=Math.min(Math.max(1,recordListState.page),totalPages);
+  const start=(recordListState.page-1)*RECORDS_PER_PAGE;
+  const pageRecords=rs.slice(start,start+RECORDS_PER_PAGE);
+  const rangeStart=rs.length ? start+1 : 0;
+  const rangeEnd=Math.min(start+RECORDS_PER_PAGE,rs.length);
   app.innerHTML=`<div class="page-title"><div class="eyebrow">READING NOTES</div><h1>전체 독서 기록</h1>
   <p>북치킨클럽 회원들이 남긴 기록을 실제 작성 시각 최신순으로 볼 수 있습니다. 시간은 한국 시간(KST) 기준입니다.</p></div>
   <div class="stats"><div class="stat"><strong>${data.records.length}</strong><span>전체 기록</span></div>
   <div class="stat"><strong>${new Set(data.records.map(r=>r.author)).size}</strong><span>기록 작성자</span></div>
   <div class="stat"><strong>${new Set(data.records.map(r=>r.book)).size}</strong><span>기록이 있는 책</span></div></div>
-  <section class="section"><div class="list">${rs.map(recordCard).join('')||'<div class="empty">등록된 독서 기록이 없습니다.</div>'}</div></section>`;
+  <form id="recordSearchForm" class="record-search-controls" onsubmit="return applyRecordSearch(event)">
+    <label>검색 기준<select id="recordSearchField">
+      <option value="author" ${recordListState.field==='author'?'selected':''}>작성자</option>
+      <option value="content" ${recordListState.field==='content'?'selected':''}>제목·내용·인용문</option>
+      <option value="book" ${recordListState.field==='book'?'selected':''}>책 제목</option>
+    </select></label>
+    <label class="record-search-query">검색어<input id="recordSearchQuery" type="search" value="${escapeHtml(recordListState.query)}" placeholder="검색어를 입력하세요."></label>
+    <div class="record-search-actions"><button class="primary" type="submit">검색</button><button class="secondary" type="button" onclick="resetRecordSearch()">초기화</button></div>
+  </form>
+  <section class="section" id="recordListResults">
+    <div class="record-results-summary"><span>${rs.length}개 검색 결과</span><span>${rangeStart}–${rangeEnd}개 표시 · 페이지당 ${RECORDS_PER_PAGE}개</span></div>
+    <div class="list">${pageRecords.map(recordCard).join('')||`<div class="empty">${recordListState.query?'검색 결과가 없습니다. 검색어 또는 검색 기준을 확인해 주세요.':'등록된 독서 기록이 없습니다.'}</div>`}</div>
+    ${recordPaginationMarkup(recordListState.page,totalPages)}
+  </section>`;
 }
 
 function recordCard(r){

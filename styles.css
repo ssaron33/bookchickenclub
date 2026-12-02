@@ -203,3 +203,33 @@ form.is-submitting{cursor:progress}
 @media(min-width:801px){.desktop-nav{max-width:680px}}
 
 .review-controls{grid-template-columns:minmax(0,1fr)}
+
+/* v0.9.5: reading-record pagination and criteria-based search */
+.record-search-controls{display:grid;grid-template-columns:190px minmax(0,1fr) auto;align-items:end;gap:12px;margin:22px 0 16px;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.record-search-controls label{display:grid;gap:7px;min-width:0;color:var(--muted);font-size:12px;font-weight:750}
+.record-search-controls input,.record-search-controls select{width:100%;min-width:0;border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fffdf9;color:var(--text);font:inherit;font-size:14px}
+.record-search-actions{display:flex;align-items:center;gap:7px}
+.record-search-actions button{white-space:nowrap}
+.record-results-summary{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:0 2px 12px;color:var(--muted);font-size:12px}
+.record-pagination{display:flex;align-items:center;justify-content:center;gap:9px;margin:24px auto 0}
+.record-page-numbers{display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap}
+.record-page-number{min-width:36px;height:36px;padding:0 9px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);font:inherit;font-size:13px;cursor:pointer}
+.record-page-number:hover{background:var(--surface2)}
+.record-page-number.is-current{border-color:var(--accent);background:var(--accent);color:#fff;font-weight:800}
+.record-page-ellipsis{padding:0 3px;color:var(--muted)}
+.record-page-arrow{min-width:62px;padding:8px 11px;font-size:12px}
+.record-page-arrow:disabled{opacity:.4;cursor:not-allowed}
+.record-page-status{margin:8px 0 0;text-align:center;color:var(--muted);font-size:11px}
+#recordListResults{scroll-margin-top:100px}
+@media(max-width:700px){
+  .record-search-controls{grid-template-columns:1fr 1fr;padding:12px}
+  .record-search-controls .record-search-query{grid-column:1/-1}
+  .record-search-actions{grid-column:1/-1;justify-content:flex-end}
+}
+@media(max-width:420px){
+  .record-results-summary{align-items:flex-start;flex-direction:column;gap:3px}
+  .record-pagination{gap:5px}
+  .record-page-number{min-width:32px;height:34px;padding:0 7px}
+  .record-page-arrow{min-width:52px;padding:7px 8px}
+}
+
